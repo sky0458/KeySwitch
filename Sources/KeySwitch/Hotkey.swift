@@ -20,8 +20,10 @@ final class Hotkey {
     private var eventHandler: EventHandlerRef?
     private var registration: EventHotKeyRef?
     private var currentID: UInt32 = 0
+    private var currentChoice: HotkeyChoice?
     private var serial: UInt32 = 0
-    private let signature: OSType = 0x4B535754
+    private let signature: OSType
+    init(signature: OSType = 0x4B535754) { self.signature = signature }
     var action: (() -> Void)?
     var isRegistered: Bool { registration != nil }
 
@@ -46,8 +48,10 @@ final class Hotkey {
         guard let choice else {
             if let registration { UnregisterEventHotKey(registration) }
             registration = nil
+            currentChoice = nil
             return noErr
         }
+        if registration != nil, currentChoice?.code == choice.code, currentChoice?.modifiers == choice.modifiers { return noErr }
         let installStatus = install()
         guard installStatus == noErr else { return installStatus }
         serial &+= 1
@@ -59,6 +63,7 @@ final class Hotkey {
         if let registration { UnregisterEventHotKey(registration) }
         registration = newRef
         currentID = serial
+        currentChoice = choice
         return noErr
     }
 

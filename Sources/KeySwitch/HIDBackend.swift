@@ -2,17 +2,6 @@ import Foundation
 import HIDBridge
 import KeySwitchCore
 
-struct Keyboard: Codable {
-    let id: UInt64
-    let name: String
-    let transport: String
-    let builtIn: Bool
-
-    var label: String {
-        "\(name) · \(transport)\(builtIn ? " · 内置" : "") · #\(String(id, radix: 16))"
-    }
-}
-
 enum HIDFailure: LocalizedError {
     case permission, unavailable, write
     var errorDescription: String? {
