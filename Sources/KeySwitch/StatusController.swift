@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreGraphics
 import HIDBridge
 import KeySwitchCore
@@ -44,12 +45,24 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // A crash must not silently re-enable the Apple profile on launch.
         if hasPending() {
-            performRestore()
+            whenReleased { [weak self] in self?.performRestore(); self?.rebuild() }
         }
         rebuild()
     }
 
-    func menuWillOpen(_ menu: NSMenu) { rebuild() }
+    func menuWillOpen(_ menu: NSMenu) {
+        if active && !busy {
+            do {
+                guard let record = try coordinator.pending() else { throw MappingError.pendingRecovery }
+                guard try AppleProfile.equivalent(backend.read(device: record.device), record.applied) else {
+                    throw MappingError.changedExternally
+                }
+                fault = false
+                message = "Apple 映射 · 已验证"
+            } catch { report(error) }
+        }
+        rebuild()
+    }
 
     private func hasPending() -> Bool {
         do { return try coordinator.pending() != nil }
@@ -77,6 +90,15 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rebuild() {
         let pending = hasPending()
+        var devices: [Keyboard] = []
+        var deviceError: String?
+        do {
+            devices = try backend.keyboards()
+            if !pending, let id = selected, !devices.contains(where: { $0.id == id }) { selected = nil }
+        } catch {
+            deviceError = error.localizedDescription
+            if !pending { selected = nil }
+        }
         menu.removeAllItems()
         menu.addItem(item("KeySwitch 0.1.0"))
         menu.addItem(item(message))
@@ -90,19 +112,20 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let deviceMenu = NSMenu()
         deviceMenu.autoenablesItems = false
-        do {
-            let devices = try backend.keyboards()
-            if !pending, let id = selected, !devices.contains(where: { $0.id == id }) { selected = nil }
+        if let deviceError {
+            deviceMenu.addItem(item(deviceError))
+        } else {
             for device in devices {
                 deviceMenu.addItem(item(device.label, action: #selector(selectDevice(_:)),
                                         enabled: !busy && !pending, state: selected == device.id ? .on : .off,
                                         object: NSNumber(value: device.id)))
             }
             if devices.isEmpty { deviceMenu.addItem(item("没有可用键盘")) }
-        } catch { deviceMenu.addItem(item(error.localizedDescription)) }
+        }
         deviceMenu.addItem(.separator())
         deviceMenu.addItem(item("刷新设备", action: #selector(refreshAction), enabled: !busy))
         let deviceRoot = NSMenuItem(title: "目标键盘", action: nil, keyEquivalent: "")
+        deviceRoot.isEnabled = true
         deviceRoot.submenu = deviceMenu
         menu.addItem(deviceRoot)
 
@@ -111,6 +134,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sideMenu.addItem(item("左侧 Win ↔ Alt", action: #selector(toggleLeft), enabled: !pending && !busy, state: left ? .on : .off))
         sideMenu.addItem(item("右侧 Win ↔ Alt", action: #selector(toggleRight), enabled: !pending && !busy, state: right ? .on : .off))
         let sideRoot = NSMenuItem(title: "Apple 映射设置", action: nil, keyEquivalent: "")
+        sideRoot.isEnabled = true
         sideRoot.submenu = sideMenu
         menu.addItem(sideRoot)
 
@@ -124,6 +148,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                   state: hotkeyIndex == -1 ? .on : .off, object: -1))
         if !shortcutMessage.isEmpty { shortcutMenu.addItem(item(shortcutMessage)) }
         let shortcutRoot = NSMenuItem(title: "全局切换快捷键", action: nil, keyEquivalent: "")
+        shortcutRoot.isEnabled = true
         shortcutRoot.submenu = shortcutMenu
         menu.addItem(shortcutRoot)
         menu.addItem(.separator())
