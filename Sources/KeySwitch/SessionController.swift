@@ -15,6 +15,8 @@ final class SessionController: ObservableObject {
     private var wakeTokens: [NSObjectProtocol] = []
     private var generation = 0
     @Published private(set) var mapping = ModifierMapping.apple
+    @Published private(set) var position = TapPosition.annotatedTail
+    @Published private(set) var statistics = TapStatistics()
     @Published private(set) var enabled = false
     @Published private(set) var inspecting = false
     @Published private(set) var busy = false
@@ -29,18 +31,19 @@ final class SessionController: ObservableObject {
     @Published private(set) var stopRegistered = false
     @Published private(set) var loginStatus = SMAppService.mainApp.status
 
-    var title: String { busy ? "…" : enabled ? "MAC" : "DEF" }
+    var title: String { busy ? "…" : enabled ? (statistics.converted > 0 ? "MAC" : "MAC?") : "DEF" }
     var tip: String { "\(enabled ? mapping.title : "默认模式") · \(shortcutRegistered ? shortcut?.label ?? "" : "无切换快捷键")\n\(message)" }
 
     func start() {
         // New preference keys; never consume previous HID configuration.
+        if let raw = prefs.string(forKey: "remote.tap.position.v2"), let value = TapPosition(rawValue: raw) { position = value }
         if let data = prefs.data(forKey: "remote.mapping.v1"),
            let value = try? JSONDecoder().decode(ModifierMapping.self, from: data), value != .identity { mapping = value }
         if prefs.bool(forKey: "remote.shortcut.disabled") { shortcut = nil }
         else if let data = prefs.data(forKey: "remote.shortcut.v1"),
                 let value = try? JSONDecoder().decode(Shortcut.self, from: data), value.valid, value.compatible(with: mapping) { shortcut = value }
         shortcuts.onToggle = { [weak self] in self?.toggle() }
-        shortcuts.onStop = { [weak self] in self?.stop() }
+        shortcuts.onStop = { [weak self] in self?.forceDefault("已通过恢复快捷键关闭转换；请释放所有修饰键") }
         stopRegistered = shortcuts.registerStop()
         shortcutRegistered = shortcuts.bind(shortcut) && shortcut != nil
         if !stopRegistered || (shortcut != nil && !shortcutRegistered) { message = "快捷键注册冲突；可使用右键菜单操作" }
@@ -122,7 +125,7 @@ final class SessionController: ObservableObject {
         refreshPermissions()
         guard authorized else { requestAccessibility(); return }
         guard mapping != .identity else { message = "请选择非默认映射"; return }
-        guard engine.startIfNeeded() else {
+        guard engine.startIfNeeded(position: position) else {
             if !inputMonitoring { requestInputMonitoring() }
             else { message = "已授权但无法创建会话事件 Tap；请退出并重启 KeySwitch，再试一次。" }
             return
@@ -130,8 +133,8 @@ final class SessionController: ObservableObject {
         // Observe raw input while waiting for the initiating chord to be released.
         transition { [weak self] in
             guard let self else { return }
-            if self.engine.setActive(true, mapping: self.mapping) {
-                self.enabled = true; self.message = "Apple 模式已启用（作用于当前会话）"
+            if self.engine.setActive(true, mapping: self.mapping, position: self.position) {
+                self.enabled = true; self.statistics = TapStatistics(); self.message = "已启用，等待捕获远程修饰键；MAC? 表示尚未观察到转换"
                 self.startTimer()
                 self.logger.info("Session mapping enabled")
             } else { self.forceDefault("无法启用事件转换") }
@@ -143,7 +146,7 @@ final class SessionController: ObservableObject {
         guard enabled else { return }
         transition { [weak self] in
             guard let self else { return }
-            _ = self.engine.setActive(false, mapping: self.mapping)
+            _ = self.engine.setActive(false, mapping: self.mapping, position: self.position)
             self.enabled = false; self.message = "默认模式：不修改输入"; self.updateTimer()
             self.logger.info("Session mapping disabled")
         }
@@ -151,9 +154,9 @@ final class SessionController: ObservableObject {
 
     func forceDefault(_ reason: String) {
         generation += 1; busy = false
-        _ = engine.setActive(false, mapping: mapping)
-        _ = engine.setInspecting(false)
-        enabled = false; inspecting = false; sample = nil
+        _ = engine.setActive(false, mapping: mapping, position: position)
+        _ = engine.setInspecting(false, position: position)
+        enabled = false; inspecting = false; sample = nil; statistics = TapStatistics()
         message = reason; updateTimer()
     }
     private func handleFailure(_ reason: String) { forceDefault(reason); logger.error("Event tap failed open") }
@@ -169,12 +172,18 @@ final class SessionController: ObservableObject {
             else if ProcessInfo.processInfo.systemUptime >= deadline {
                 busy = false
                 message = "按键尚未释放，未切换；必要时使用紧急关闭"
-                if !enabled && !inspecting { _ = engine.setActive(false, mapping: mapping) }
+                if !enabled && !inspecting { _ = engine.setActive(false, mapping: mapping, position: position) }
             } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { attempt() } }
         }
         DispatchQueue.main.async { attempt() }
     }
 
+    func setPosition(_ value: TapPosition) {
+        guard !enabled, !busy, !inspecting else { message = "请先关闭转换和检测，再切换事件位置"; return }
+        position = value; statistics = TapStatistics()
+        prefs.set(value.rawValue, forKey: "remote.tap.position.v2")
+        message = "事件位置已切换，重新启用后测试远程 Alt"
+    }
     func setMapping(_ value: ModifierMapping) {
         guard !enabled, !busy, value != .identity else { message = "请先关闭转换，再修改映射"; return }
         guard shortcut?.compatible(with: value) != false else { message = "当前快捷键包含将被映射的 Control，请先换成 Shift + F 键"; return }
@@ -199,7 +208,7 @@ final class SessionController: ObservableObject {
             refreshPermissions()
             guard authorized else { requestAccessibility(); return }
         }
-        if engine.setInspecting(value) { inspecting = value; sample = nil; updateTimer() }
+        if engine.setInspecting(value, position: position) { inspecting = value; sample = nil; statistics = engine.statistics; updateTimer() }
         else if !inputMonitoring { requestInputMonitoring() }
         else { message = "无法启动检测；请退出并重启 KeySwitch，再试一次。" }
     }
@@ -220,6 +229,8 @@ final class SessionController: ObservableObject {
     }
     private func tick() {
         if !engine.running { forceDefault("事件 Tap 已失效；回退默认模式"); return }
+        let latest = engine.statistics
+        if statistics != latest { statistics = latest }
         if inspecting && engine.hasSampleChange { sample = engine.takeSample() }
         if !EventTapEngine.authorized { forceDefault("系统权限已撤销") }
     }

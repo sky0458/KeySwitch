@@ -23,7 +23,7 @@ jobs:
         run: bash scripts/verify-package.sh
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: KeySwitch-0.2.1-remote-universal
+          name: KeySwitch-0.2.2-remote-universal
           path: |
             dist/*.dmg
             dist/*.sha256

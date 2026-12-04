@@ -35,7 +35,8 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate, N
     }
     private func rebuild() {
         menu.removeAllItems()
-        add("KeySwitch 0.2.1 · 远程键盘"); add(model.message)
+        add("KeySwitch 0.2.2 · 远程键盘"); add(model.message)
+        if model.enabled { add("键盘事件 \(model.statistics.keyboard) · 已转换 \(model.statistics.converted)") }
         menu.addItem(.separator())
         add("默认模式", #selector(stop), enabled: model.enabled && !model.busy, checked: !model.enabled)
         add("Apple / 自定义模式", #selector(enable), enabled: !model.enabled && !model.busy, checked: model.enabled)

@@ -27,6 +27,10 @@ struct SettingsView: View {
                             ForEach(ModifierMapping.choices.filter { $0 != .identity }) { m in Text(m.title).tag(m) }
                         }.disabled(model.enabled || model.busy)
                         ForEach(Modifier.allCases) { m in LabeledContent(m.title, value: model.mapping.target(m).title) }
+                        Picker("事件拦截位置", selection: Binding(get: { model.position }, set: model.setPosition)) {
+                            ForEach(TapPosition.allCases) { p in Text(p.title).tag(p) }
+                        }.disabled(model.enabled || model.inspecting || model.busy)
+                        Text("默认使用应用投递层；如果远程组合键无效，关闭转换后试会话入口末端。只启用一个位置，避免重复交换。").font(.caption).foregroundStyle(.secondary)
                     }
                     Section("快捷键") {
                         Picker("切换模式", selection: Binding(get: { model.shortcut }, set: model.setShortcut)) {
@@ -48,7 +52,13 @@ struct SettingsView: View {
                 Form {
                     Section("会话事件检测") {
                         Toggle("仅检测修饰键事件", isOn: Binding(get: { model.inspecting }, set: model.setInspector))
-                        Text("在远程端分别按 Win、Alt、Ctrl，再释放。这里只显示最近一条修饰键事件，不记录普通按键、字符、历史或文件。").font(.caption).foregroundStyle(.secondary)
+                        Text("远程按 Alt、Win、Ctrl，再试 Alt+C。只展示修饰键与组合 flags，不记录普通键码、字符、历史或文件。").font(.caption).foregroundStyle(.secondary)
+                        LabeledContent("拦截位置", value: model.position.title)
+                        LabeledContent("键盘事件 / 修饰键事件", value: "\(model.statistics.keyboard) / \(model.statistics.modifiers)")
+                        LabeledContent("转换次数 / 组合键次数", value: "\(model.statistics.converted) / \(model.statistics.combinations)")
+                        if let before = model.statistics.lastBefore, let after = model.statistics.lastAfter {
+                            LabeledContent("最近组合 flags", value: String(format: "0x%llX → 0x%llX", before, after))
+                        }
                         if let s = model.sample {
                             LabeledContent("类型", value: s.kind)
                             LabeledContent("原始键码", value: describe(s.before))

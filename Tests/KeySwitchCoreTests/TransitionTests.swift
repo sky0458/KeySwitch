@@ -2,12 +2,12 @@ import XCTest
 @testable import KeySwitchCore
 
 final class TransitionTests: XCTestCase {
-    func testWaitUntilKeyAndModifierReleased() {
+    func testWaitUntilModifierReleasedEvenIfOrdinaryKeyUpMissing() {
         var g = TransitionGuard()
         g.observe(InputEvent(kind: .down, code: 8, flags: 0x80000))
         XCTAssertFalse(g.canChange(systemFlags: 0))
         g.observe(InputEvent(kind: .modifier, code: 58, flags: 0))
-        XCTAssertFalse(g.canChange(systemFlags: 0))
+        XCTAssertTrue(g.canChange(systemFlags: 0))
         g.observe(InputEvent(kind: .up, code: 8, flags: 0))
         XCTAssertTrue(g.canChange(systemFlags: 0))
     }
@@ -19,7 +19,8 @@ final class TransitionTests: XCTestCase {
     }
     func testSystemFlagsAndReset() {
         var g = TransitionGuard()
-        XCTAssertFalse(g.canChange(systemFlags: 0x20000))
+        XCTAssertTrue(g.canChange(systemFlags: 0x20000))
+        XCTAssertFalse(g.canChange(systemFlags: 0x80000))
         g.observe(InputEvent(kind: .modifier, code: 55, flags: 0x100000))
         XCTAssertFalse(g.canChange(systemFlags: 0))
         g.reset()
@@ -31,6 +32,17 @@ final class TransitionTests: XCTestCase {
         var g = TransitionGuard()
         g.observe(InputEvent(kind: .down, code: 58, flags: 0x80000))
         g.observe(InputEvent(kind: .modifier, code: 58, flags: 0))
+        XCTAssertTrue(g.canChange(systemFlags: 0))
+    }
+    func testMissingOrdinaryReleaseAndShiftHotkey() {
+        var g = TransitionGuard()
+        g.observe(InputEvent(kind: .down, code: 111, flags: 0x20000))
+        XCTAssertTrue(g.canChange(systemFlags: 0x20000))
+        g.observe(InputEvent(kind: .down, code: 8, flags: 0))
+        XCTAssertTrue(g.canChange(systemFlags: 0))
+        g.observe(InputEvent(kind: .pointer, flags: 0x80000))
+        XCTAssertFalse(g.canChange(systemFlags: 0))
+        g.observe(InputEvent(kind: .pointer, flags: 0))
         XCTAssertTrue(g.canChange(systemFlags: 0))
     }
     func testHotkeyChoices() {
