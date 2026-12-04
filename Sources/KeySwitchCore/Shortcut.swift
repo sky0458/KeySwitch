@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Shortcut: Codable, Equatable {
+public struct Shortcut: Codable, Hashable {
     public let code: UInt32
     public let control: Bool
     public init?(code: UInt32, control: Bool = false) {

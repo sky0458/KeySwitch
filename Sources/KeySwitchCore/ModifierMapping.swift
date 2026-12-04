@@ -28,7 +28,7 @@ public enum Modifier: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-public struct ModifierMapping: Codable, Equatable, Identifiable {
+public struct ModifierMapping: Codable, Hashable, Identifiable {
     public let control: Modifier
     public let option: Modifier
     public let command: Modifier

@@ -137,7 +137,10 @@ final class SessionController: ObservableObject {
         message = value.map { "切换快捷键已保存：" + $0.label } ?? "切换快捷键已禁用"
     }
     func setInspector(_ value: Bool) {
-        guard !busy else { return }
+        if busy {
+            if !value && inspecting { forceDefault("检测关闭，已取消待处理切换") }
+            return
+        }
         if engine.setInspecting(value) { inspecting = value; sample = nil; updateTimer() }
         else { message = "无法启动检测，请检查系统权限" }
     }
