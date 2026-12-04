@@ -25,12 +25,15 @@ final class EventTapEngine {
     var fault: ((String) -> Void)?
     var running: Bool { port.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false }
 
-    static var authorized: Bool { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
-    static func requestPermissions() {
+    // An active (modifying) session tap needs Accessibility. Input Monitoring
+    // is checked independently; do not reject a working tap solely on its status.
+    static var authorized: Bool { AXIsProcessTrusted() }
+    static var inputMonitoring: Bool { CGPreflightListenEventAccess() }
+    static func requestAccessibility() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        _ = CGRequestListenEventAccess()
     }
+    static func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
 
     func startIfNeeded() -> Bool {
         if running { return true }

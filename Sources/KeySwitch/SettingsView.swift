@@ -6,6 +6,18 @@ struct SettingsView: View {
     @ObservedObject var model: SessionController
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !model.authorized {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("需要辅助功能授权").font(.headline)
+                    Text("点击下方按钮，在系统设置中打开 KeySwitch；若列表没有它，点击 + 添加 Applications 中的 KeySwitch.app。").font(.caption)
+                    HStack {
+                        Button("立即授权", action: model.requestAccessibility).buttonStyle(.borderedProminent)
+                        Button("打开辅助功能") { model.openPrivacy(true) }
+                        Button("刷新权限", action: model.refreshPermissions)
+                    }
+                }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            }
             TabView {
                 Form {
                     Section("模式") {
@@ -47,11 +59,15 @@ struct SettingsView: View {
                         } else { Text(model.inspecting ? "等待远程修饰键输入…" : "检测已关闭").foregroundStyle(.secondary) }
                     }
                     Section("权限") {
-                        LabeledContent("辅助功能 / 输入监控", value: model.authorized ? "已授权" : "待授权")
+                        LabeledContent("辅助功能（转换所需）", value: model.authorized ? "已授权" : "待授权")
                         HStack {
-                            Button("请求授权", action: model.requestPermissions)
-                            Button("辅助功能") { model.openPrivacy(true) }
-                            Button("输入监控") { model.openPrivacy(false) }
+                            Button("申请辅助功能", action: model.requestAccessibility)
+                            Button("打开设置") { model.openPrivacy(true) }
+                        }
+                        LabeledContent("输入监控（需要时补充）", value: model.inputMonitoring ? "已授权" : "未授权")
+                        HStack {
+                            Button("申请输入监控", action: model.requestInputMonitoring)
+                            Button("打开设置") { model.openPrivacy(false) }
                             Button("刷新", action: model.refreshPermissions)
                         }
                         Text("如果授权后仍不可用，请重新启动应用。锁屏、安全输入和部分远程软件可能绕开会话 Tap。").font(.caption)

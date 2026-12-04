@@ -20,6 +20,9 @@ final class SessionController: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var message = "默认模式：不修改输入"
     @Published private(set) var authorized = false
+    @Published private(set) var inputMonitoring = false
+    private var permissionWatch: Timer?
+    private var permissionWatchDeadline: TimeInterval = 0
     @Published private(set) var sample: ModifierSample?
     @Published private(set) var shortcut: Shortcut? = .defaultToggle
     @Published private(set) var shortcutRegistered = false
@@ -59,20 +62,71 @@ final class SessionController: ObservableObject {
     }
     func refreshPermissions() {
         authorized = EventTapEngine.authorized
+        inputMonitoring = EventTapEngine.inputMonitoring
         loginStatus = SMAppService.mainApp.status
         if (enabled || inspecting) && (!authorized || !engine.running) { forceDefault("权限失效或事件监听停止；已回退默认模式") }
     }
-    func requestPermissions() { EventTapEngine.requestPermissions(); refreshPermissions() }
+    func requestPermissions() {
+        refreshPermissions()
+        if !authorized { requestAccessibility() }
+        else if !inputMonitoring { requestInputMonitoring() }
+        else { message = "权限检查通过，请重新启用转换" }
+    }
+    func requestAccessibility() {
+        refreshPermissions()
+        guard !authorized else { message = "辅助功能已授权"; return }
+        EventTapEngine.requestAccessibility()
+        // TCC prompts are asynchronous and may not repeat. Always provide a
+        // direct route to the exact pane, independent of the system dialog.
+        openPrivacy(true)
+        message = "请在辅助功能中添加并打开 KeySwitch，授权后返回此窗口。"
+    }
+    func requestInputMonitoring() {
+        refreshPermissions()
+        guard !inputMonitoring else { message = "输入监控已授权"; return }
+        EventTapEngine.requestInputMonitoring()
+        openPrivacy(false)
+        message = "请在输入监控中添加并打开 KeySwitch；若系统要求，退出并重新启动。"
+    }
     func openPrivacy(_ accessibility: Bool) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (accessibility ? "Privacy_Accessibility" : "Privacy_ListenEvent")) { NSWorkspace.shared.open(url) }
+        let suffix = accessibility ? "Privacy_Accessibility" : "Privacy_ListenEvent"
+        let fallback = "x-apple.systempreferences:com.apple.preference.security?" + suffix
+        let preferred = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?" + suffix
+        var opened = false
+        for address in [preferred, fallback] {
+            if let url = URL(string: address), NSWorkspace.shared.open(url) { opened = true; break }
+        }
+        if !opened { message = "请手动打开系统设置 → 隐私与安全性 → " + (accessibility ? "辅助功能" : "输入监控") }
+        watchPermissions()
+    }
+    private func watchPermissions() {
+        permissionWatchDeadline = ProcessInfo.processInfo.systemUptime + 120
+        guard permissionWatch == nil else { return }
+        let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let previous = self.authorized
+            self.refreshPermissions()
+            if !previous && self.authorized {
+                self.message = "辅助功能已授权，请再次启用转换；若失败可补充输入监控或重启应用。"
+            }
+            if (self.authorized && self.inputMonitoring) || ProcessInfo.processInfo.systemUptime >= self.permissionWatchDeadline {
+                self.permissionWatch?.invalidate(); self.permissionWatch = nil
+            }
+        }
+        permissionWatch = watch
+        RunLoop.main.add(watch, forMode: .common)
     }
     func toggle() { if enabled { stop() } else { activate() } }
     func activate() {
         guard !busy, !enabled else { return }
         refreshPermissions()
-        guard authorized else { message = "请先授权辅助功能及输入监控"; return }
+        guard authorized else { requestAccessibility(); return }
         guard mapping != .identity else { message = "请选择非默认映射"; return }
-        guard engine.startIfNeeded() else { message = "无法创建会话事件 Tap，请检查系统授权"; return }
+        guard engine.startIfNeeded() else {
+            if !inputMonitoring { requestInputMonitoring() }
+            else { message = "已授权但无法创建会话事件 Tap；请退出并重启 KeySwitch，再试一次。" }
+            return
+        }
         // Observe raw input while waiting for the initiating chord to be released.
         transition { [weak self] in
             guard let self else { return }
@@ -141,8 +195,13 @@ final class SessionController: ObservableObject {
             if !value && inspecting { forceDefault("检测关闭，已取消待处理切换") }
             return
         }
+        if value {
+            refreshPermissions()
+            guard authorized else { requestAccessibility(); return }
+        }
         if engine.setInspecting(value) { inspecting = value; sample = nil; updateTimer() }
-        else { message = "无法启动检测，请检查系统权限" }
+        else if !inputMonitoring { requestInputMonitoring() }
+        else { message = "无法启动检测；请退出并重启 KeySwitch，再试一次。" }
     }
     func setLogin(_ value: Bool) {
         do { if value { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
@@ -166,6 +225,7 @@ final class SessionController: ObservableObject {
     }
     func quit() {
         forceDefault("退出，已关闭事件转换")
+        permissionWatch?.invalidate(); permissionWatch = nil
         wakeTokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         wakeTokens.removeAll()
     }

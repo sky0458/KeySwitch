@@ -35,7 +35,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate, N
     }
     private func rebuild() {
         menu.removeAllItems()
-        add("KeySwitch 0.2.0 · 远程键盘"); add(model.message)
+        add("KeySwitch 0.2.1 · 远程键盘"); add(model.message)
         menu.addItem(.separator())
         add("默认模式", #selector(stop), enabled: model.enabled && !model.busy, checked: !model.enabled)
         add("Apple / 自定义模式", #selector(enable), enabled: !model.enabled && !model.busy, checked: model.enabled)
@@ -43,14 +43,17 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate, N
         add("紧急关闭转换", #selector(emergency))
         menu.addItem(.separator())
         add("设置 / 按键检测…", #selector(settings))
-        if !model.authorized { add("授权辅助功能和输入监控…", #selector(permission)) }
+        if !model.authorized { add("授权辅助功能…", #selector(permission)) }
+        if !model.inputMonitoring { add("授权输入监控…", #selector(inputPermission)) }
         menu.addItem(.separator()); add("退出 KeySwitch", #selector(quit))
     }
     @objc private func stop() { model.stop() }
     @objc private func enable() { model.activate() }
     @objc private func toggle() { model.toggle() }
     @objc private func emergency() { model.forceDefault("已紧急关闭转换；请释放全部修饰键") }
-    @objc private func permission() { model.requestPermissions() }
+    @objc private func permission() { model.requestAccessibility() }
+    @objc private func inputPermission() { model.requestInputMonitoring() }
+    func applicationDidBecomeActive(_ notification: Notification) { model.refreshPermissions() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func settings() {
         if window == nil {
