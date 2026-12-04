@@ -1,290 +1,95 @@
 import AppKit
-import Carbon
-import CoreGraphics
-import HIDBridge
+import Combine
+import SwiftUI
 import KeySwitchCore
-import OSLog
 
 final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let backend = HIDBackend()
-    private lazy var coordinator = MappingCoordinator(
-        backend: backend,
-        store: FileRecoveryStore(url: FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/KeySwitch/recovery.json")),
-        bootID: { KSBootID() }
-    )
-    private let prefs = UserDefaults.standard
-    private let logger = Logger(subsystem: "io.github.sky0458.KeySwitch", category: "mapping")
-    private let hotkey = Hotkey()
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let model = AppCoordinator()
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
-    private var selected: UInt64?
-    private var active = false
-    private var busy = false
-    private var fault = false
-    private var message = "默认映射 · 未修改系统"
-    private var hotkeyIndex: Int = 0
-    private var shortcutMessage = ""
-    private var left: Bool { prefs.object(forKey: "left") as? Bool ?? true }
-    private var right: Bool { prefs.object(forKey: "right") as? Bool ?? true }
-
+    private var subscription: AnyCancellable?
+    private var window: NSWindow?
     func applicationDidFinishLaunching(_ notification: Notification) {
-        menu.delegate = self
-        menu.autoenablesItems = false
-        statusItem.menu = menu
-        if let button = statusItem.button {
+        menu.delegate = self; menu.autoenablesItems = false
+        if let button = item.button {
             button.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "KeySwitch")
             button.imagePosition = .imageLeft
+            button.target = self; button.action = #selector(clicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        hotkey.action = { [weak self] in self?.toggle() }
-        let saved = prefs.object(forKey: "hotkeyIndex") as? Int ?? 0
-        hotkeyIndex = HotkeyChoice.choices.indices.contains(saved) ? saved : -1
-        if hotkeyIndex >= 0 {
-            let result = hotkey.bind(HotkeyChoice.choices[hotkeyIndex])
-            if result != noErr { shortcutMessage = "快捷键注册失败 (\(result))，请重新选择。" }
-        }
-        // A crash must not silently re-enable the Apple profile on launch.
-        if hasPending() {
-            whenReleased { [weak self] in self?.performRestore(); self?.rebuild() }
-        }
-        rebuild()
+        subscription = model.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.updateIcon() } }
+        model.start(); updateIcon()
     }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        if active && !busy {
-            do {
-                guard let record = try coordinator.pending() else { throw MappingError.pendingRecovery }
-                guard try AppleProfile.equivalent(backend.read(device: record.device), record.applied) else {
-                    throw MappingError.changedExternally
-                }
-                fault = false
-                message = "Apple 映射 · 已验证"
-            } catch { report(error) }
-        }
-        rebuild()
-    }
-
-    private func hasPending() -> Bool {
-        do { return try coordinator.pending() != nil }
-        catch {
-            fault = true
-            message = "恢复记录无法读取：\(error.localizedDescription)"
-            return true
-        }
-    }
-
-    private func item(_ title: String, action: Selector? = nil, enabled: Bool = true,
-                      state: NSControl.StateValue = .off, object: Any? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        item.isEnabled = enabled && action != nil
-        item.state = state
-        item.representedObject = object
-        return item
-    }
-
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { model.quit() }
     private func updateIcon() {
-        statusItem.button?.title = busy ? " …" : fault ? " !" : active ? " MAC" : " DEF"
-        statusItem.button?.toolTip = message
+        item.button?.title = " " + model.statusText; item.button?.toolTip = model.tooltip
     }
-
+    @objc private func clicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            rebuild(); item.menu = menu; item.button?.performClick(nil)
+        } else { model.toggle() }
+    }
+    func menuDidClose(_ menu: NSMenu) { item.menu = nil }
+    func menuWillOpen(_ menu: NSMenu) { model.refresh(); rebuild() }
+    private func entry(_ title: String, _ action: Selector? = nil, enabled: Bool = true, object: Any? = nil,
+                       checked: Bool = false) -> NSMenuItem {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        entry.target = self; entry.isEnabled = enabled && action != nil
+        entry.representedObject = object; entry.state = checked ? .on : .off
+        return entry
+    }
     private func rebuild() {
-        let pending = hasPending()
-        var devices: [Keyboard] = []
-        var deviceError: String?
-        do {
-            devices = try backend.keyboards()
-            if !pending, let id = selected, !devices.contains(where: { $0.id == id }) { selected = nil }
-        } catch {
-            deviceError = error.localizedDescription
-            if !pending { selected = nil }
-        }
         menu.removeAllItems()
-        menu.addItem(item("KeySwitch 0.1.0"))
-        menu.addItem(item(message))
+        menu.addItem(entry("KeySwitch 0.2.0")); menu.addItem(entry(model.message))
+        menu.addItem(entry(model.target?.identity.name ?? "尚未选择键盘"))
         menu.addItem(.separator())
-        menu.addItem(item("默认映射 / 恢复原始", action: #selector(restoreAction), enabled: !busy && pending,
-                          state: !pending && !fault ? .on : .off))
-        menu.addItem(item("Apple 映射", action: #selector(applyAction),
-                          enabled: !busy && !pending && selected != nil, state: active && !fault ? .on : .off))
-        menu.addItem(item("切换映射", action: #selector(toggleAction), enabled: !busy && (pending || selected != nil)))
+        menu.addItem(entry("默认映射 / 恢复原始", #selector(restore), enabled: !model.busy && model.target != nil, checked: model.targetState == .original))
+        menu.addItem(entry("应用已选方案", #selector(apply), enabled: model.canApply && model.targetState == .original,
+                           checked: [.apple, .custom].contains(model.targetState)))
+        let profiles = NSMenu(); profiles.autoenablesItems = false
+        for p in model.config.profiles {
+            profiles.addItem(entry(p.name, #selector(profile(_:)), enabled: model.canEdit && model.target != nil, object: p.id.uuidString, checked: model.target?.profileID == p.id))
+        }
+        let root = NSMenuItem(title: "映射方案", action: nil, keyEquivalent: ""); root.submenu = profiles; menu.addItem(root)
+        let devices = NSMenu(); devices.autoenablesItems = false
+        for d in model.config.devices {
+            devices.addItem(entry("\(d.identity.name) · \(model.states[d.id]?.rawValue ?? "OFF")", #selector(target(_:)), enabled: model.canEdit, object: d.id.uuidString, checked: model.config.target == d.id))
+        }
+        devices.addItem(.separator())
+        for k in model.keyboards { devices.addItem(entry("选择：\(k.label)", #selector(bind(_:)), enabled: model.canEdit, object: NSNumber(value: k.id))) }
+        let dev = NSMenuItem(title: "目标键盘", action: nil, keyEquivalent: ""); dev.submenu = devices; menu.addItem(dev)
+        menu.addItem(entry("全部恢复默认  \(model.config.restoreShortcut?.label ?? "")", #selector(restoreAll), enabled: !model.busy))
         menu.addItem(.separator())
-
-        let deviceMenu = NSMenu()
-        deviceMenu.autoenablesItems = false
-        if let deviceError {
-            deviceMenu.addItem(item(deviceError))
-        } else {
-            for device in devices {
-                deviceMenu.addItem(item(device.label, action: #selector(selectDevice(_:)),
-                                        enabled: !busy && !pending, state: selected == device.id ? .on : .off,
-                                        object: NSNumber(value: device.id)))
-            }
-            if devices.isEmpty { deviceMenu.addItem(item("没有可用键盘")) }
+        menu.addItem(entry("设置 / 设备管理…", #selector(settings)))
+        menu.addItem(entry("导出诊断信息…", #selector(diagnostic)))
+        if !model.permission { menu.addItem(entry("授权输入监控…", #selector(permission))) }
+        menu.addItem(.separator()); menu.addItem(entry("退出 KeySwitch", #selector(quit), enabled: !model.busy))
+    }
+    @objc private func restore() { model.restoreTarget() }
+    @objc private func apply() { model.applyTarget() }
+    @objc private func restoreAll() { model.restoreAll() }
+    @objc private func profile(_ sender: NSMenuItem) {
+        guard let id = model.config.target, let value = sender.representedObject as? String, let profile = UUID(uuidString: value) else { return }
+        model.setProfile(profile, for: id)
+    }
+    @objc private func target(_ sender: NSMenuItem) {
+        if let value = sender.representedObject as? String, let id = UUID(uuidString: value) { model.select(id) }
+    }
+    @objc private func bind(_ sender: NSMenuItem) {
+        if let id = (sender.representedObject as? NSNumber)?.uint64Value,
+           let k = model.keyboards.first(where: { $0.id == id }) { model.bindDevice(k) }
+    }
+    @objc private func permission() { model.requestPermission() }
+    @objc private func diagnostic() { model.exportDiagnostics() }
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func settings() {
+        if window == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 490),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            w.title = "KeySwitch 设置"; w.isReleasedWhenClosed = false
+            w.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+            w.center(); window = w
         }
-        deviceMenu.addItem(.separator())
-        deviceMenu.addItem(item("刷新设备", action: #selector(refreshAction), enabled: !busy))
-        let deviceRoot = NSMenuItem(title: "目标键盘", action: nil, keyEquivalent: "")
-        deviceRoot.isEnabled = true
-        deviceRoot.submenu = deviceMenu
-        menu.addItem(deviceRoot)
-
-        let sideMenu = NSMenu()
-        sideMenu.autoenablesItems = false
-        sideMenu.addItem(item("左侧 Win ↔ Alt", action: #selector(toggleLeft), enabled: !pending && !busy, state: left ? .on : .off))
-        sideMenu.addItem(item("右侧 Win ↔ Alt", action: #selector(toggleRight), enabled: !pending && !busy, state: right ? .on : .off))
-        let sideRoot = NSMenuItem(title: "Apple 映射设置", action: nil, keyEquivalent: "")
-        sideRoot.isEnabled = true
-        sideRoot.submenu = sideMenu
-        menu.addItem(sideRoot)
-
-        let shortcutMenu = NSMenu()
-        shortcutMenu.autoenablesItems = false
-        for (index, choice) in HotkeyChoice.choices.enumerated() {
-            shortcutMenu.addItem(item(choice.label, action: #selector(selectHotkey(_:)), enabled: !busy,
-                                      state: hotkeyIndex == index && hotkey.isRegistered ? .on : .off, object: index))
-        }
-        shortcutMenu.addItem(item("禁用", action: #selector(selectHotkey(_:)), enabled: !busy,
-                                  state: hotkeyIndex == -1 ? .on : .off, object: -1))
-        if !shortcutMessage.isEmpty { shortcutMenu.addItem(item(shortcutMessage)) }
-        let shortcutRoot = NSMenuItem(title: "全局切换快捷键", action: nil, keyEquivalent: "")
-        shortcutRoot.isEnabled = true
-        shortcutRoot.submenu = shortcutMenu
-        menu.addItem(shortcutRoot)
-        menu.addItem(.separator())
-        menu.addItem(item(KSHasInputPermission() ? "输入监控：已授权" : "授权输入监控…",
-                          action: #selector(permissionAction), enabled: !busy && !KSHasInputPermission()))
-        menu.addItem(item("打开输入监控设置", action: #selector(openPrivacy)))
-        menu.addItem(item("退出 KeySwitch（恢复映射）", action: #selector(quitAction), enabled: !busy))
-        updateIcon()
-    }
-
-    @objc private func refreshAction() { rebuild() }
-    @objc private func selectDevice(_ sender: NSMenuItem) {
-        guard !busy, !hasPending(), let number = sender.representedObject as? NSNumber else { return }
-        selected = number.uint64Value
-        message = "默认映射 · 已选择键盘"
-        rebuild()
-    }
-    @objc private func toggleLeft() {
-        guard !busy, !hasPending(), !left || right else { return }
-        prefs.set(!left, forKey: "left")
-        rebuild()
-    }
-    @objc private func toggleRight() {
-        guard !busy, !hasPending(), !right || left else { return }
-        prefs.set(!right, forKey: "right")
-        rebuild()
-    }
-    @objc private func selectHotkey(_ sender: NSMenuItem) {
-        guard !busy, let index = sender.representedObject as? Int else { return }
-        if index == hotkeyIndex && hotkey.isRegistered { return }
-        let choice = HotkeyChoice.choices.indices.contains(index) ? HotkeyChoice.choices[index] : nil
-        let result = hotkey.bind(choice)
-        if result == noErr {
-            hotkeyIndex = index
-            prefs.set(index, forKey: "hotkeyIndex")
-            shortcutMessage = ""
-        } else { shortcutMessage = "注册失败 (\(result))；原快捷键保持不变。" }
-        rebuild()
-    }
-
-    @objc private func permissionAction() {
-        _ = KSRequestInputPermission()
-        rebuild()
-    }
-    @objc private func openPrivacy() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-    @objc private func toggleAction() { toggle() }
-    private func toggle() {
-        if hasPending() { restoreAction() } else { applyAction() }
-    }
-
-    /// No key event tap: only check aggregate modifier state during a requested switch.
-    private func whenReleased(_ work: @escaping () -> Void) {
-        guard !busy else { return }
-        busy = true
-        updateIcon()
-        let deadline = ProcessInfo.processInfo.systemUptime + 2
-        func attempt() {
-            let flags = CGEventSource.flagsState(.combinedSessionState)
-            if flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty {
-                busy = false
-                work()
-            } else if ProcessInfo.processInfo.systemUptime >= deadline {
-                busy = false
-                message = "请释放修饰键后重试"
-                rebuild()
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { attempt() }
-            }
-        }
-        DispatchQueue.main.async { attempt() }
-    }
-
-    @objc private func applyAction() {
-        guard !hasPending(), let id = selected else {
-            message = "请先选择目标键盘，或恢复上一次映射"
-            rebuild()
-            return
-        }
-        whenReleased { [weak self] in
-            guard let self else { return }
-            do {
-                try self.coordinator.apply(device: id, left: self.left, right: self.right)
-                self.active = true
-                self.fault = false
-                self.message = "Apple 映射 · 已验证"
-                self.logger.info("Apple profile applied")
-            } catch { self.report(error) }
-            self.rebuild()
-        }
-    }
-
-    @objc private func restoreAction() {
-        whenReleased { [weak self] in self?.performRestore(); self?.rebuild() }
-    }
-
-    private func performRestore() {
-        do {
-            try coordinator.restore()
-            active = false
-            fault = false
-            message = "默认映射 · 已恢复"
-            logger.info("Original mapping restored")
-        } catch { report(error) }
-    }
-
-    private func report(_ error: Error) {
-        fault = true
-        message = error.localizedDescription
-        logger.error("Mapping operation failed: \(error.localizedDescription, privacy: .private)")
-    }
-
-    @objc private func quitAction() { NSApp.terminate(nil) }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if busy { return .terminateCancel }
-        if hasPending() {
-            let flags = CGEventSource.flagsState(.combinedSessionState)
-            if !flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty {
-                message = "请释放修饰键后再退出"
-                rebuild()
-                return .terminateCancel
-            }
-            performRestore()
-            if hasPending() {
-                rebuild()
-                let alert = NSAlert()
-                alert.messageText = "未能安全恢复原始键位"
-                alert.informativeText = message + "\n恢复记录会保留。建议留在程序内重试，或重启 Mac。"
-                alert.addButton(withTitle: "取消退出")
-                alert.addButton(withTitle: "保留恢复记录并退出")
-                return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
-            }
-        }
-        return .terminateNow
+        NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
     }
 }
