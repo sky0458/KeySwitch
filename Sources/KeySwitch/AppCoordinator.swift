@@ -9,8 +9,8 @@ import ServiceManagement
 final class AppCoordinator: ObservableObject {
     private static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/KeySwitch")
     private let backend = HIDBackend()
-    private let store = ConfigurationStore(url: root.appendingPathComponent("configuration.json"))
-    private let bindingsURL = root.appendingPathComponent("bindings.json")
+    private let store = ConfigurationStore(url: AppCoordinator.root.appendingPathComponent("configuration.json"))
+    private let bindingsURL = AppCoordinator.root.appendingPathComponent("bindings.json")
     private lazy var bindings = LocalBindings.load(bindingsURL)
     private lazy var recovery = MultiRecovery(directory: Self.root.appendingPathComponent("transactions"),
         legacy: Self.root.appendingPathComponent("recovery.json"), backend: backend, boot: { KSBootID() })
@@ -212,7 +212,7 @@ final class AppCoordinator: ObservableObject {
                 do {
                     try self.recovery.restore(service); self.owned.remove(service)
                     self.update { c in if let i = c.devices.firstIndex(where: { $0.id == id }) { c.devices[i].profileID = profile } }
-                    guard self.config.devices.first(where: { $0.id == id })?.profileID == profile else { self.refresh(); return }
+                    guard self.config.devices.first(where: { $0.id == id })?.profileID == profile else { self.desired.remove(id); self.refresh(); return }
                     self.applyNow(id); self.refresh()
                 } catch { self.report("切换方案失败", error); self.refresh() }
             }
@@ -237,7 +237,8 @@ final class AppCoordinator: ObservableObject {
         do {
             // Re-enumerate just before write: stale selection cannot modify a replacement service.
             let live = try backend.keyboards()
-            guard live.contains(where: { $0.id == service && $0.identity == d.identity }) else { throw HIDFailure.unavailable }
+            guard live.contains(where: { $0.id == service && $0.identity == d.identity }) ||
+                DeviceMatcher.unique(d.identity, among: live, saved: config.devices.map(\.identity))?.id == service else { throw HIDFailure.unavailable }
             if try recovery.record(service) != nil { throw MappingError.pendingRecovery }
             try recovery.apply(profile, to: service)
             desired.insert(id)

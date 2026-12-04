@@ -42,7 +42,7 @@ public struct Shortcut: Codable, Equatable {
         self.code = code; self.modifiers = modifiers; self.label = label
     }
     // Carbon controlKey (4096) and shiftKey (512); no remapped Cmd/Option.
-    public var valid: Bool { code <= 127 && modifiers != 0 && modifiers & ~UInt32(4608) == 0 && !label.isEmpty && label.count <= 40 }
+    public var valid: Bool { code <= 127 && modifiers & 4096 != 0 && modifiers & ~UInt32(4608) == 0 && !label.isEmpty && label.count <= 40 }
 }
 
 public struct Configuration: Codable, Equatable {
