@@ -155,21 +155,25 @@ final class EventTapEngine {
         var suppress = false
         if active && replay {
             let plan = sequence.process(input)
-            for step in plan where step.kind == .modifier {
-                postModifier(step)
-            }
             if let tail = plan.last { output = tail }
-            if kind == .pointer {
-                event.flags = CGEventFlags(rawValue: output.flags)
+            // Avoid reposting unaffected events (ordinary text, Shift, etc.).
+            // A plan containing a generated edge must retain its ordering.
+            if plan == [input] {
+                output = input
             } else {
-                // Repost every non-modifier keyboard event through the system
-                // entry point in the same order as its modifier edges.
-                if let step = plan.last, step.kind != .modifier {
-                    event.flags = CGEventFlags(rawValue: step.flags)
-                    event.setIntegerValueField(.eventSourceUserData, value: replayMarker)
-                    event.post(tap: .cghidEventTap)
+                for step in plan where step.kind == .modifier { postModifier(step) }
+                if kind == .pointer {
+                    event.flags = CGEventFlags(rawValue: output.flags)
+                } else {
+                    // Replay affected keyboard events in the same source state as their edges.
+                    if let step = plan.last, step.kind != .modifier {
+                        event.setSource(replaySource)
+                        event.flags = CGEventFlags(rawValue: step.flags)
+                        event.setIntegerValueField(.eventSourceUserData, value: replayMarker)
+                        event.post(tap: .cghidEventTap)
+                    }
+                    suppress = true
                 }
-                suppress = true
             }
         } else if active {
             if output.flags != input.flags { event.flags = CGEventFlags(rawValue: output.flags) }
@@ -200,7 +204,13 @@ final class EventTapEngine {
     }
 
     private func postModifier(_ step: InputEvent) {
-        guard let event = CGEvent(keyboardEventSource: replaySource, virtualKey: step.code, keyDown: true) else { return }
+        let down: Bool
+        if let m = Modifier.containing(step.code) {
+            down = step.flags & (step.code == m.left ? m.leftFlag : m.rightFlag) != 0
+        } else {
+            down = step.flags & 0x20000 != 0
+        }
+        guard let event = CGEvent(keyboardEventSource: replaySource, virtualKey: step.code, keyDown: down) else { return }
         event.type = .flagsChanged
         event.flags = CGEventFlags(rawValue: step.flags)
         event.setIntegerValueField(.eventSourceUserData, value: replayMarker)

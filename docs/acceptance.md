@@ -12,6 +12,10 @@
 | Ctrl+C/D | Apple 方案保持 Control |
 | 同时按左右修饰键、Shift 或 Control | 组合 flags 保持正确 |
 | 按住修饰键切换 | 等释放后执行；超时保留原模式 |
+| 按住远程 Alt，连续 Tab 5 次，松开 Alt | Dock 原生切换器持续显示，逐个选中，仅松开 Alt 后提交选择 |
+| Alt+Shift+Tab | 反向逐个选择；松开 Alt 后提交 |
+| 只按 Tab 或 Alt+C/V | 不出现额外按键；普通复制粘贴保持 |
+| 按住 Alt 后紧急关闭 | 已投递 Command 释放，不残留 |
 | 连续切换 100 次 | 无残留修饰键 |
 | Cmd-click、Option-click、滚动和拖动 | flags 与键盘映射一致 |
 | 权限撤销、Tap 超时 | 转换回退，不自动恢复 |
