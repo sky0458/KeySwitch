@@ -1,0 +1,30 @@
+name: macOS CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Toolchain
+        run: swift --version
+      - name: Unit tests
+        run: swift test --enable-code-coverage
+      - name: Core coverage
+        run: python3 scripts/check_coverage.py "$(swift test --show-codecov-path)"
+      - name: Package universal DMG
+        run: bash scripts/package.sh
+      - name: Verify packaged DMG
+        run: bash scripts/verify-package.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: KeySwitch-0.2.3-remote-universal
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error

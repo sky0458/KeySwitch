@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>KeySwitch</string>
+<key>CFBundleDisplayName</key><string>KeySwitch</string>
+<key>CFBundleIdentifier</key><string>io.github.sky0458.KeySwitch</string>
+<key>CFBundleExecutable</key><string>KeySwitch</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.2.3</string>
+<key>CFBundleVersion</key><string>203</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSInputMonitoringUsageDescription</key><string>用于在用户主动启用时转换当前会话的修饰键，不记录输入内容。</string>
+</dict></plist>
