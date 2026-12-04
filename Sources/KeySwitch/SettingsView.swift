@@ -30,7 +30,8 @@ struct SettingsView: View {
                         Picker("事件拦截位置", selection: Binding(get: { model.position }, set: model.setPosition)) {
                             ForEach(TapPosition.allCases) { p in Text(p.title).tag(p) }
                         }.disabled(model.enabled || model.inspecting || model.busy)
-                        Text("默认使用应用投递层；如果远程组合键无效，关闭转换后试会话入口末端。只启用一个位置，避免重复交换。").font(.caption).foregroundStyle(.secondary)
+                        Toggle("持续修饰键兼容模式（推荐）", isOn: Binding(get: { model.replay }, set: model.setReplay)).disabled(model.enabled || model.inspecting || model.busy)
+                        Text("默认会话入口末端，在系统快捷键处理前尝试重新投递；如无法捕获远程事件可试应用投递层。").font(.caption).foregroundStyle(.secondary)
                     }
                     Section("快捷键") {
                         Picker("切换模式", selection: Binding(get: { model.shortcut }, set: model.setShortcut)) {
@@ -56,6 +57,7 @@ struct SettingsView: View {
                         LabeledContent("拦截位置", value: model.position.title)
                         LabeledContent("键盘事件 / 修饰键事件", value: "\(model.statistics.keyboard) / \(model.statistics.modifiers)")
                         LabeledContent("转换次数 / 组合键次数", value: "\(model.statistics.converted) / \(model.statistics.combinations)")
+                        LabeledContent("重新投递修饰键边沿", value: "\(model.statistics.postedEdges)")
                         if let before = model.statistics.lastBefore, let after = model.statistics.lastAfter {
                             LabeledContent("最近组合 flags", value: String(format: "0x%llX → 0x%llX", before, after))
                         }

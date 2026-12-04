@@ -22,6 +22,7 @@ struct TapStatistics: Equatable {
     var modifiers = 0
     var converted = 0
     var combinations = 0
+    var postedEdges = 0
     var lastBefore: UInt64?
     var lastAfter: UInt64?
 }
@@ -41,6 +42,10 @@ final class EventTapEngine {
     private var source: CFRunLoopSource?
     private var guardState = TransitionGuard()
     private var transformer = EventTransformer(mapping: .apple)
+    private var sequence = ModifierSequence(mapping: .apple)
+    private var replay = true
+    private let replayMarker = Int64.random(in: 1...Int64.max)
+    private let replaySource = CGEventSource(stateID: .privateState)
     private(set) var active = false
     private(set) var inspecting = false
     private var sample: ModifierSample?
@@ -90,13 +95,16 @@ final class EventTapEngine {
     }
 
     /// The caller checks quiescence before changing mode.
-    func setActive(_ value: Bool, mapping: ModifierMapping, position: TapPosition) -> Bool {
+    func setActive(_ value: Bool, mapping: ModifierMapping, position: TapPosition, replay: Bool = true) -> Bool {
         if value {
             guard startIfNeeded(position: position) else { return false }
             transformer.mapping = mapping
+            sequence = ModifierSequence(mapping: mapping)
+            self.replay = replay
             statistics = TapStatistics()
             active = true
         } else {
+            releaseReplayModifiers()
             active = false
             if !inspecting { tearDown() }
         }
@@ -118,18 +126,20 @@ final class EventTapEngine {
     var hasSampleChange: Bool { changed }
 
     func failOpen(_ reason: String) {
+        releaseReplayModifiers()
         active = false; inspecting = false; sample = nil; changed = true
         tearDown()
         fault?(reason)
     }
 
-    private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent> {
+    private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             // Never resurrect the tap automatically while a chord could be in flight.
             active = false; inspecting = false; sample = nil; changed = true
             DispatchQueue.main.async { [weak self] in self?.failOpen("系统暂停事件转换，已回退默认模式。请释放所有修饰键后重试。") }
             return Unmanaged.passUnretained(event)
         }
+        if event.getIntegerValueField(.eventSourceUserData) == replayMarker { return Unmanaged.passUnretained(event) }
         let kind: EventKind
         switch type {
         case .keyDown: kind = .down
@@ -141,8 +151,27 @@ final class EventTapEngine {
             code: kind == .pointer ? 0 : UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
             flags: event.flags.rawValue)
         guardState.observe(input)
-        let output = active ? transformer.transform(input) : input
-        if active {
+        var output = active ? transformer.transform(input) : input
+        var suppress = false
+        if active && replay {
+            let plan = sequence.process(input)
+            for step in plan where step.kind == .modifier {
+                postModifier(step)
+            }
+            if let tail = plan.last { output = tail }
+            if kind == .pointer {
+                event.flags = CGEventFlags(rawValue: output.flags)
+            } else {
+                // Repost every non-modifier keyboard event through the system
+                // entry point in the same order as its modifier edges.
+                if let step = plan.last, step.kind != .modifier {
+                    event.flags = CGEventFlags(rawValue: step.flags)
+                    event.setIntegerValueField(.eventSourceUserData, value: replayMarker)
+                    event.post(tap: .cghidEventTap)
+                }
+                suppress = true
+            }
+        } else if active {
             if output.flags != input.flags { event.flags = CGEventFlags(rawValue: output.flags) }
             if output.code != input.code && kind != .pointer {
                 event.setIntegerValueField(.keyboardEventKeycode, value: Int64(output.code))
@@ -167,7 +196,21 @@ final class EventTapEngine {
                 changed = true
             }
         }
-        return Unmanaged.passUnretained(event)
+        return suppress ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private func postModifier(_ step: InputEvent) {
+        guard let event = CGEvent(keyboardEventSource: replaySource, virtualKey: step.code, keyDown: true) else { return }
+        event.type = .flagsChanged
+        event.flags = CGEventFlags(rawValue: step.flags)
+        event.setIntegerValueField(.eventSourceUserData, value: replayMarker)
+        event.post(tap: .cghidEventTap)
+        statistics.postedEdges += 1
+    }
+
+    private func releaseReplayModifiers() {
+        guard replay else { return }
+        for step in sequence.releaseAll() { postModifier(step) }
     }
 
     private func tearDown() {

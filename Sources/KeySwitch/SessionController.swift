@@ -15,7 +15,8 @@ final class SessionController: ObservableObject {
     private var wakeTokens: [NSObjectProtocol] = []
     private var generation = 0
     @Published private(set) var mapping = ModifierMapping.apple
-    @Published private(set) var position = TapPosition.annotatedTail
+    @Published private(set) var position = TapPosition.sessionTail
+    @Published private(set) var replay = true
     @Published private(set) var statistics = TapStatistics()
     @Published private(set) var enabled = false
     @Published private(set) var inspecting = false
@@ -36,7 +37,8 @@ final class SessionController: ObservableObject {
 
     func start() {
         // New preference keys; never consume previous HID configuration.
-        if let raw = prefs.string(forKey: "remote.tap.position.v2"), let value = TapPosition(rawValue: raw) { position = value }
+        if let raw = prefs.string(forKey: "remote.tap.position.v3"), let value = TapPosition(rawValue: raw) { position = value }
+        replay = prefs.object(forKey: "remote.replay.v3") as? Bool ?? true
         if let data = prefs.data(forKey: "remote.mapping.v1"),
            let value = try? JSONDecoder().decode(ModifierMapping.self, from: data), value != .identity { mapping = value }
         if prefs.bool(forKey: "remote.shortcut.disabled") { shortcut = nil }
@@ -133,7 +135,7 @@ final class SessionController: ObservableObject {
         // Observe raw input while waiting for the initiating chord to be released.
         transition { [weak self] in
             guard let self else { return }
-            if self.engine.setActive(true, mapping: self.mapping, position: self.position) {
+            if self.engine.setActive(true, mapping: self.mapping, position: self.position, replay: self.replay) {
                 self.enabled = true; self.statistics = TapStatistics(); self.message = "已启用，等待捕获远程修饰键；MAC? 表示尚未观察到转换"
                 self.startTimer()
                 self.logger.info("Session mapping enabled")
@@ -178,10 +180,14 @@ final class SessionController: ObservableObject {
         DispatchQueue.main.async { attempt() }
     }
 
+    func setReplay(_ value: Bool) {
+        guard !enabled, !busy, !inspecting else { return }
+        replay = value; prefs.set(value, forKey: "remote.replay.v3")
+    }
     func setPosition(_ value: TapPosition) {
         guard !enabled, !busy, !inspecting else { message = "请先关闭转换和检测，再切换事件位置"; return }
         position = value; statistics = TapStatistics()
-        prefs.set(value.rawValue, forKey: "remote.tap.position.v2")
+        prefs.set(value.rawValue, forKey: "remote.tap.position.v3")
         message = "事件位置已切换，重新启用后测试远程 Alt"
     }
     func setMapping(_ value: ModifierMapping) {
