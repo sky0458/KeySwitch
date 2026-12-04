@@ -7,13 +7,14 @@ final class DeviceObserver {
     private var task: DispatchWorkItem?
     private let callback: () -> Void
     init(callback: @escaping () -> Void) { self.callback = callback }
-    func start() {
+    @discardableResult
+    func start() -> Bool {
         if tokens.isEmpty {
             tokens.append(NotificationCenter.default.addObserver(forName: Notification.Name("KeySwitchHIDChanged"), object: nil, queue: .main) { [weak self] _ in self?.schedule() })
             tokens.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.schedule() })
             wakeToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.schedule() }
         }
-        _ = KSStartDeviceObserver()
+        return KSStartDeviceObserver()
     }
     private func schedule() {
         task?.cancel()

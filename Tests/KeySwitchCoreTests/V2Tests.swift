@@ -95,4 +95,38 @@ final class V2Tests: XCTestCase {
         c = Configuration(); c.restoreShortcut = c.toggleShortcut
         XCTAssertThrowsError(try c.validated())
     }
+    func testNoChangeDoesNotCreateJournal() throws {
+        try withRecovery { m, b, _ in
+            let profile = Profile.apple()
+            b.values[1] = try profile.plan(from: [])
+            try m.apply(profile, to: 1)
+            XCTAssertNil(try m.record(1))
+            XCTAssertEqual(b.values[1], try profile.plan(from: []))
+        }
+    }
+    func testIdentityRuleRemovesOnlyMatchingBaselineEntry() throws {
+        let original = [KeyMapping(AppleProfile.leftOption, AppleProfile.leftCommand), KeyMapping(1, 2)]
+        let profile = Profile(name: "Identity", rules: [KeyMapping(AppleProfile.leftOption, AppleProfile.leftOption)])
+        XCTAssertEqual(try profile.plan(from: original), [KeyMapping(1, 2)])
+    }
+    func testConfigRoundTripAndInvalidData() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("config.json")
+        let store = ConfigurationStore(url: url)
+        XCTAssertNil(try store.load())
+        var c = Configuration(); c.restoreOnLaunch = true
+        try store.save(c); XCTAssertEqual(try store.load(), c)
+        try Data("invalid".utf8).write(to: url)
+        XCTAssertThrowsError(try store.load())
+    }
+    func testMigrationConflictDoesNotDeleteLegacy() throws {
+        try withRecovery { m, _, legacy in
+            try m.apply(.apple(), to: 1)
+            let original = RecoveryRecord(bootID: "boot", device: 1, original: [KeyMapping(1, 2)], applied: [])
+            try FileRecoveryStore(url: legacy).save(original)
+            XCTAssertThrowsError(try m.migrate())
+            XCTAssertEqual(try FileRecoveryStore(url: legacy).load(), original)
+        }
+    }
 }

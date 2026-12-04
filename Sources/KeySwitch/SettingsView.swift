@@ -132,7 +132,7 @@ struct SettingsView: View {
     }
     private func shortcutRow(_ name: String, value: Shortcut?, restore: Bool) -> some View {
         HStack {
-            Text(name); Spacer(); Text(value?.label ?? "已禁用").monospaced()
+            Text(name); Spacer(); Text(value.map { (restore ? model.restoreRegistered : model.toggleRegistered) ? $0.label : $0.label + "（未注册）" } ?? "已禁用").monospaced()
             Button("录制…") { recording = Recording(restore: restore) }
             Button("禁用") { model.setShortcut(nil, restore: restore) }
         }
@@ -145,6 +145,7 @@ struct SettingsView: View {
                 LabeledContent("输入监控", value: model.permission ? "已授权" : "未授权")
                 LabeledContent("恢复事务", value: model.unresolved ? "需要处理" : "正常")
                 LabeledContent("连接设备数", value: "\(model.keyboards.count)")
+                LabeledContent("设备监听", value: model.observing ? "运行中" : "未启动（可手动刷新）")
                 HStack { Button("请求授权", action: model.requestPermission); Button("打开系统设置", action: model.privacySettings) }
                 Button("恢复全部映射", action: model.restoreAll).disabled(model.busy)
             }

@@ -32,11 +32,14 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var permission = false
     @Published private(set) var loginStatus = SMAppService.mainApp.status
     @Published private(set) var unresolved = false
+    @Published private(set) var toggleRegistered = false
+    @Published private(set) var restoreRegistered = false
+    @Published private(set) var observing = false
 
     var target: SavedDevice? { config.devices.first { $0.id == config.target } }
     var targetState: DeviceMappingState { target.map { states[$0.id] ?? .offline } ?? .original }
     var connected: Bool { config.target.flatMap { resolved[$0] } != nil }
-    var canApply: Bool { !blocked && permission && connected && !busy && !starting }
+    var canApply: Bool { !blocked && permission && connected && !busy && !starting && targetState == .original }
     var canEdit: Bool { !blocked && !busy && !starting }
     var statusText: String {
         if busy { return "…" }
@@ -45,7 +48,7 @@ final class AppCoordinator: ObservableObject {
         if online.count > 1 { return "MIX" }
         return targetState.rawValue
     }
-    var tooltip: String { "\(target?.identity.name ?? "未选择目标键盘") · \(targetState.rawValue) · \(config.toggleShortcut?.label ?? "无快捷键")\n\(message)" }
+    var tooltip: String { "\(target?.identity.name ?? "未选择目标键盘") · \(targetState.rawValue) · \(toggleRegistered ? (config.toggleShortcut?.label ?? "无快捷键") : "未注册快捷键")\n\(message)" }
 
     func start() {
         do {
@@ -71,6 +74,7 @@ final class AppCoordinator: ObservableObject {
         restoreKey.action = { [weak self] in self?.restoreAll() }
         if !bind(toggleKey, config.toggleShortcut) { message = "切换快捷键注册失败" }
         if !bind(restoreKey, config.restoreShortcut) { message = "恢复快捷键注册失败" }
+        syncHotkeys()
         do {
             try recovery.migrate()
             let hadJournal = !(try recovery.ids()).isEmpty
@@ -87,8 +91,8 @@ final class AppCoordinator: ObservableObject {
                 refresh(allowStartup: !desired.isEmpty)
             }
         } catch { blocked = true; starting = false; report("旧恢复记录迁移失败；禁止新映射", error); refresh() }
-        observer.start()
-        diagnostics.log("Application started")
+        observing = observer.start()
+        diagnostics.log("Application started; observer=\(observing)")
     }
 
     func refresh(allowStartup: Bool = false) {
@@ -96,14 +100,18 @@ final class AppCoordinator: ObservableObject {
         loginStatus = SMAppService.mainApp.status
         permission = KSHasInputPermission()
         if !permission {
+            observing = false
             keyboards = []; resolved = [:]; states = Dictionary(uniqueKeysWithValues: config.devices.map { ($0.id, .error) })
             message = "请授权输入监控"; return
         }
-        observer.start()
+        let previouslyObserving = observing
+        observing = observer.start()
+        if previouslyObserving && !observing { diagnostics.log("Device observer unavailable", level: "WARN") }
         let old = resolved
         do {
             let snapshot = try backend.keyboards()
             keyboards = snapshot
+            diagnostics.log("Device snapshot count=\(snapshot.count)", level: "DEBUG")
             let online = Set(snapshot.map(\.id))
             var next: [UUID: UInt64] = [:]
             var claimed = Set<UInt64>()
@@ -185,8 +193,13 @@ final class AppCoordinator: ObservableObject {
         var local = bindings
         local.boot = boot; local.ids[id] = keyboard.id
         do {
-            try local.save(bindingsURL)
             try store.save(next)
+            do { try local.save(bindingsURL) }
+            catch {
+                do { try store.save(config) }
+                catch { blocked = true; diagnostics.log("Device configuration rollback failed", level: "ERROR") }
+                throw error
+            }
             bindings = local; config = next; desired.remove(id)
             diagnostics.log("Device explicitly bound #\(keyboard.id)")
             message = "已选择目标键盘"
@@ -241,11 +254,16 @@ final class AppCoordinator: ObservableObject {
                 DeviceMatcher.unique(d.identity, among: live, saved: config.devices.map(\.identity))?.id == service else { throw HIDFailure.unavailable }
             if try recovery.record(service) != nil { throw MappingError.pendingRecovery }
             try recovery.apply(profile, to: service)
-            desired.insert(id)
-            if try recovery.record(service) != nil { owned.insert(service) }
-            update { c in if let i = c.devices.firstIndex(where: { $0.id == id }) { c.devices[i].lastActive = true } }
-            message = "映射已验证 · \(profile.name)"
-            diagnostics.log("Mapping applied #\(service)")
+            let changed = try recovery.record(service) != nil
+            if changed { desired.insert(id); owned.insert(service) }
+            else { desired.remove(id) }
+            var next = config
+            if let i = next.devices.firstIndex(where: { $0.id == id }) { next.devices[i].lastActive = changed }
+            do {
+                try store.save(next); config = next
+                message = changed ? "映射已验证 · \(profile.name)" : "原始映射已满足所选方案，无需修改"
+            } catch { report("映射已验证，但启动偏好保存失败", error) }
+            diagnostics.log("Mapping verified #\(service); changed=\(changed)")
         } catch { desired.remove(id); report("映射失败 #\(service)", error) }
     }
 
@@ -277,8 +295,15 @@ final class AppCoordinator: ObservableObject {
             try recovery.migrate()
             for id in try recovery.ids() {
                 do {
-                    if KSRegistryServiceAbsent(id) { try recovery.retireRemovedService(id, confirmedRemoved: true) }
-                    else { try recovery.restore(id) }
+                    do { try recovery.restore(id) }
+                    catch {
+                        // A failed restore is not evidence that a service was removed.
+                        // Require both an authoritative HID snapshot and independent registry absence.
+                        guard let snapshot = try? backend.keyboards(),
+                              !snapshot.contains(where: { $0.id == id }),
+                              KSRegistryServiceAbsent(id) else { throw error }
+                        try recovery.retireRemovedService(id, confirmedRemoved: true)
+                    }
                     owned.remove(id)
                 } catch { failures += 1; report("恢复失败 #\(id)", error) }
             }
@@ -304,12 +329,17 @@ final class AppCoordinator: ObservableObject {
         DispatchQueue.main.async { attempt() }
     }
 
+    private func syncHotkeys() {
+        toggleRegistered = toggleKey.isRegistered
+        restoreRegistered = restoreKey.isRegistered
+    }
     private func bind(_ hotkey: Hotkey, _ shortcut: Shortcut?) -> Bool {
         let choice = shortcut.map { HotkeyChoice(label: $0.label, code: $0.code, modifiers: $0.modifiers) }
         return hotkey.bind(choice) == noErr
     }
     func setShortcut(_ shortcut: Shortcut?, restore: Bool) {
         guard canEdit else { return }
+        defer { syncHotkeys() }
         var next = config
         if restore { next.restoreShortcut = shortcut } else { next.toggleShortcut = shortcut }
         let key = restore ? restoreKey : toggleKey
@@ -354,6 +384,7 @@ final class AppCoordinator: ObservableObject {
     }
     func importConfig() {
         guard canEdit else { return }
+        defer { syncHotkeys() }
         do {
             guard try recovery.ids().isEmpty, desired.isEmpty else { message = "请先恢复所有设备"; return }
             let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
